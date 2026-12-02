@@ -1,6 +1,7 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { AnimatePresence, motion } from 'motion/react'
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { probeIntranetUrl } from './intranet'
 import { openInIncognito } from './private/open'
 import { privateSpace } from './private/session'
 import { AlertCircle, CheckCircle2, Globe, LoaderCircle, Network, X } from 'lucide-react'
@@ -33,28 +34,6 @@ export function navigateToUrl(url: string, openInNewTab: boolean) {
     window.open(url, '_blank', 'noreferrer')
   } else {
     window.location.assign(url)
-  }
-}
-
-export async function probeIntranetUrl(url: string, outerSignal?: AbortSignal, timeoutMs = 2500): Promise<boolean> {
-  const controller = new AbortController()
-  const onAbort = () => controller.abort()
-  outerSignal?.addEventListener('abort', onAbort, { once: true })
-  const timer = setTimeout(() => controller.abort(), timeoutMs)
-  try {
-    await fetch(url, {
-      mode: 'no-cors',
-      cache: 'no-store',
-      credentials: 'omit',
-      referrerPolicy: 'no-referrer',
-      signal: controller.signal,
-    })
-    return true
-  } catch {
-    return false
-  } finally {
-    clearTimeout(timer)
-    outerSignal?.removeEventListener('abort', onAbort)
   }
 }
 
@@ -255,7 +234,7 @@ export function UiProvider({ children }: { children: ReactNode }) {
               ) : (
                 <>
                   <AlertCircle size={16} className="shrink-0 text-danger" />
-                  <span>内网链接不可达，1 秒后自动跳转外网…</span>
+                  <span>未能确认内网可达，1 秒后自动跳转外网…</span>
                 </>
               )}
               <button
