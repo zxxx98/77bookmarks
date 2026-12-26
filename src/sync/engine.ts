@@ -1,4 +1,3 @@
-import { snapshotFingerprint } from '../../shared/sync'
 import type { LocalService } from '../storage/service'
 import { createTransport } from './transport'
 import { SyncConflictError, type SyncConfig, type SyncOutcome, type SyncTransport } from './types'
@@ -29,27 +28,31 @@ export class SyncEngine {
   }
 
   private async cycle(force: boolean): Promise<SyncOutcome> {
-    const { config } = await this.service.syncStatus()
+    const config = await this.service.syncConfig()
     if (!config.enabled) {
       if (!force) return { status: 'disabled' }
       throw new Error('请先在系统设置里启用云同步')
     }
 
     const transport = this.transport(config)
+    let changed = false
     try {
       for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
         const remote = await transport.pull()
         const incoming = remote?.snapshot ?? null
-        const { snapshot, stats } = await this.service.mergeRemote(incoming)
-        if (remote && incoming && snapshotFingerprint(snapshot) === snapshotFingerprint(incoming)) {
+        const merged = await this.service.mergeRemote(incoming)
+        const { snapshot, stats } = merged
+        // An earlier attempt may already have applied changes before its push conflicted.
+        changed ||= merged.changed
+        if (remote && !merged.needsPush) {
           // The cloud already holds everything this device has
-          await this.service.recordSyncResult({ pushed: incoming, stats })
-          return { status: 'synced', stats, version: remote.version }
+          await this.service.recordSyncResult({ stats })
+          return { status: changed ? 'synced' : 'unchanged', stats, version: remote.version, changed }
         }
         try {
           const version = await transport.push(snapshot, remote?.version ?? null)
           await this.service.recordSyncResult({ pushed: snapshot, stats })
-          return { status: 'synced', stats, version }
+          return { status: 'synced', stats, version, changed }
         } catch (error) {
           // Another device wrote first: pull its version and merge again
           if (error instanceof SyncConflictError) continue

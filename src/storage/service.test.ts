@@ -285,6 +285,24 @@ describe('to-dos and local icons', () => {
     await service.deleteTodo(b.id)
     expect((await service.addTodo('C')).id).toBeGreaterThan(b.id)
   })
+  it('reads icons in batch order, including missing icons, and limits message size', async () => {
+    const { siteId } = await service.addBookmark('https://example.com')
+    await service.setIcon(siteId, { dataUrl: ICON })
+    expect(await service.icons([999, siteId])).toEqual([null, ICON])
+    await expect(service.icons([siteId, siteId])).rejects.toThrow()
+    await expect(service.icons(Array.from({ length: 65 }, (_, id) => id + 1))).rejects.toThrow()
+  })
+  it('does not let a delayed automatic icon replace a manual choice', async () => {
+    const { siteId } = await service.addBookmark('https://example.com')
+    const url = 'https://custom.test/icon.png'
+    const reader = new LocalService(async () => db, { fetchIcon: async () => {
+      await service.setIcon(siteId, { url })
+      return ICON
+    } })
+    expect(await reader.setIcon(siteId, { onlyIfMissing: true })).toMatchObject({ iconUrl: url, iconVersion: 0 })
+    expect(await service.icon(siteId)).toBeNull()
+    expect((await boardSites())[0].iconUrl).toBe(url)
+  })
   it('stores uploaded icons offline, validates size and removes icon data', async () => {
     const { siteId } = await service.addBookmark('https://example.com')
     await service.setIcon(siteId, { dataUrl: ICON })

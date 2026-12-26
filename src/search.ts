@@ -26,9 +26,8 @@ export function searchBoard(groups: Group[], query: string): SearchResult {
   let firstTarget: ClickTarget | null = null
   const hit = (value: string) => value.toLowerCase().includes(q)
   const filtered = groups
-    .map((group) => ({
-      ...group,
-      sites: group.sites.filter((site) => {
+    .map((group) => {
+      const sites = group.sites.filter((site) => {
         const siteHit = hit(site.title) || hit(hostOf(site.origin)) || (!!site.description && hit(site.description)) || (!!site.intranetUrl && hit(site.intranetUrl))
         const linkHits = site.links.filter((link) => hit(link.title) || hit(link.path))
         for (const link of linkHits) matchedLinks.add(link.id)
@@ -40,8 +39,9 @@ export function searchBoard(groups: Group[], query: string): SearchResult {
           firstTitle = siteHit ? site.title : linkHits[0].title
         }
         return true
-      }),
-    }))
+      })
+      return sites.length === group.sites.length ? group : { ...group, sites }
+    })
     .filter((group) => group.sites.length > 0)
   return { groups: filtered, matchedLinks, firstUrl, firstIntranetUrl, firstTitle, firstTarget }
 }

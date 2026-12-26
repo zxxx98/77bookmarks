@@ -1,4 +1,5 @@
 import { fetchTitleHtml } from '../title-fetch'
+import { changeFor, type DataChange } from '../storage/changes'
 import { DATA_CHANGED, DATA_MESSAGE, NEWS_ARTICLE_MESSAGE, NEWS_MESSAGE, SYNC_MESSAGE, TITLE_MESSAGE } from '../storage/messages'
 import { findNewsSource, newsSourcesAt, type NewsArticle, type NewsFeedResult } from '../../shared/news'
 import type { LocalService } from '../storage/service'
@@ -14,9 +15,9 @@ function previewChannel() {
   if (typeof BroadcastChannel !== 'undefined') channel ??= new BroadcastChannel(DATA_CHANGED)
   return channel
 }
-function announce() {
-  window.dispatchEvent(new Event(DATA_CHANGED))
-  previewChannel()?.postMessage(DATA_CHANGED)
+function announce(change: DataChange) {
+  window.dispatchEvent(new CustomEvent(DATA_CHANGED, { detail: change }))
+  previewChannel()?.postMessage(change)
 }
 
 /**
@@ -39,33 +40,35 @@ export const extensionPlatform: Platform = {
     const service = await (previewService ??= Promise.resolve(new LocalService()))
     const run = service[method] as (...values: unknown[]) => Promise<unknown>
     const result = await run.apply(service, args)
-    if (!READ_METHODS.has(method)) announce()
+    if (!READ_METHODS.has(method)) announce(changeFor(method, args, result))
     return result as never
   },
   async syncCall(method, ...args) {
     if (isExtension()) {
       const response = await chrome.runtime.sendMessage({ type: SYNC_MESSAGE, method, args })
       if (!response?.ok) throw new Error(response?.error ?? '云同步不可用，请重新加载扩展')
-      // The worker announces the data change; the page only needs its own copy refreshed
-      if (response.changed) window.dispatchEvent(new Event(DATA_CHANGED))
       return response.value
     }
     const [{ LocalService }, { runSyncMethod }] = await Promise.all([import('../storage/service'), import('../sync/control')])
     const service = await (previewService ??= Promise.resolve(new LocalService()))
-    const { value, changed } = await runSyncMethod(service, method, args)
-    if (changed) announce()
+    const { value, notify } = await runSyncMethod(service, method, args)
+    if (notify) announce({ kind: notify })
     return value as never
   },
   onDataChanged(listener) {
     if (isExtension()) {
-      const handler = (message: { type?: string }) => { if (message.type === DATA_CHANGED) listener() }
+      const handler = (message: { type?: string; change?: DataChange }) => {
+        if (message.type === DATA_CHANGED) listener(message.change ?? { kind: 'all' })
+      }
       chrome.runtime.onMessage.addListener(handler)
       return () => chrome.runtime.onMessage.removeListener(handler)
     }
     const broadcast = previewChannel()
-    window.addEventListener(DATA_CHANGED, listener)
-    broadcast?.addEventListener('message', listener)
-    return () => { window.removeEventListener(DATA_CHANGED, listener); broadcast?.removeEventListener('message', listener) }
+    const local = (event: Event) => listener((event as CustomEvent<DataChange>).detail)
+    const remote = (event: MessageEvent<DataChange>) => listener(event.data)
+    window.addEventListener(DATA_CHANGED, local)
+    broadcast?.addEventListener('message', remote)
+    return () => { window.removeEventListener(DATA_CHANGED, local); broadcast?.removeEventListener('message', remote) }
   },
   preferences: {
     async hydrate() {

@@ -160,6 +160,17 @@ try {
   await page.reload()
   await expect(targetGroup.locator('a[href="https://one.test"]')).toBeVisible()
   expect((await rpc('board')).desktop.groups.map((group) => group.name)).toEqual(['目标分组', '默认'])
+  // Starting outside editing uses the lightweight draggable source, then mounts drop targets.
+  await expect(originalGroup.getByRole('button', { name: '拖动分组排序' })).toHaveCount(0)
+  const from = await card('two.test').boundingBox()
+  const to = await card('three.test').boundingBox()
+  await page.mouse.move(from.x + 40, from.y + from.height / 2)
+  await page.mouse.down()
+  await expect(page.locator('.card-lifted')).toHaveCount(1)
+  await page.mouse.move(to.x + 40, to.y + to.height / 2, { steps: 20 })
+  await page.mouse.up()
+  await expect.poll(async () => (await rpc('board')).desktop.groups.find((group) => group.name === '默认').sites.map((site) => site.origin)).toEqual(['https://three.test', 'https://two.test'])
+  console.log('✓ Long press enters editing and completes a drag')
   expect(errors).toEqual([])
   console.log('All drag regression checks passed.')
 } finally {

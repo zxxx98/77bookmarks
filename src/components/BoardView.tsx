@@ -5,6 +5,7 @@ import {
   KeyboardSensor,
   PointerSensor,
   pointerWithin,
+  useDraggable,
   useSensor,
   useSensors,
   type CollisionDetection,
@@ -16,7 +17,7 @@ import { arrayMove, rectSortingStrategy, SortableContext, sortableKeyboardCoordi
 import { CSS } from '@dnd-kit/utilities'
 import { useQueryClient } from '@tanstack/react-query'
 import { Check, ChevronDown, GripVertical, Pencil, Pin, Plus, Trash2 } from 'lucide-react'
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type PointerEvent as ReactPointerEvent } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import type { Desktop, Group, Site, View } from '../../shared/types'
 import type { LayoutColumns } from '../../shared/settings'
 import { api } from '../api'
@@ -148,7 +149,7 @@ interface Props {
   onStartEditing?: () => void
 }
 
-export function BoardView({ desktop, groups, editing, sortable, matchedLinks, collapsedGroupIds, onToggleGroupCollapse, onEditSite, onStartEditing, openInNewTab, defaultIntranet = true, layoutColumns, besidePanel }: Props) {
+export const BoardView = memo(function BoardView({ desktop, groups, editing, sortable, matchedLinks, collapsedGroupIds, onToggleGroupCollapse, onEditSite, onStartEditing, openInNewTab, defaultIntranet = true, layoutColumns, besidePanel }: Props) {
   const queryClient = useQueryClient()
   const act = useAct()
   const { toast, confirm } = useUi()
@@ -223,7 +224,12 @@ export function BoardView({ desktop, groups, editing, sortable, matchedLinks, co
       keyboardCodes: { start: ['Space'], cancel: ['Escape'], end: ['Space', 'Enter', 'Tab'] },
     }),
   )
+  // Limit entrance animations to the first screen. Switching drag modes should
+  // never replay them while a pointer is down.
+  const [animateEntrance, setAnimateEntrance] = useState(!editing)
+  if (editing && animateEntrance) setAnimateEntrance(false)
   const view = draft ?? groups
+  const groupIds = useMemo(() => view.map((group) => `g-${group.id}`), [view])
 
   useEffect(() => {
     if (!dragging.current) setDraft(null)
@@ -352,20 +358,21 @@ export function BoardView({ desktop, groups, editing, sortable, matchedLinks, co
         setActiveSite(null)
       }}
     >
-      <SortableContext items={view.map((g) => `g-${g.id}`)} strategy={layoutColumns === 1 ? verticalListSortingStrategy : rectSortingStrategy}>
+      <SortableContext items={groupIds} strategy={layoutColumns === 1 ? verticalListSortingStrategy : rectSortingStrategy}>
         <div className={(besidePanel ? GROUP_LAYOUT_BESIDE_PANEL : GROUP_LAYOUT)[layoutColumns]}>
-          {view.map((group) => (
+          {view.map((group, index) => (
             <GroupSection
               openInNewTab={openInNewTab}
               defaultIntranet={defaultIntranet}
               key={group.id}
+              animate={animateEntrance && index < 4}
               group={group}
               view={desktop.view}
               editing={editing}
               sortable={sortable}
-              matchedLinks={matchedLinks}
+              matchedLinks={matchedLinks.size ? matchedLinks : NO_LINKS}
               collapsed={collapsedGroupIds?.has(group.id) ?? false}
-              onToggleCollapse={() => onToggleGroupCollapse?.(group.id)}
+              onToggleCollapse={onToggleGroupCollapse}
               onTogglePin={togglePin}
               registerSection={registerSection}
               onEditSite={onEditSite}
@@ -416,9 +423,11 @@ export function BoardView({ desktop, groups, editing, sortable, matchedLinks, co
       )}
     </DndContext>
   )
-}
+})
 
-function GroupSection({
+const NO_LINKS = new Set<number>()
+
+const GroupSection = memo(function GroupSection({
   openInNewTab,
   defaultIntranet,
   group,
@@ -427,6 +436,7 @@ function GroupSection({
   sortable,
   matchedLinks,
   collapsed,
+  animate,
   onToggleCollapse,
   onTogglePin,
   registerSection,
@@ -438,7 +448,8 @@ function GroupSection({
   group: Group
   view: View
   collapsed: boolean
-  onToggleCollapse: () => void
+  animate: boolean
+  onToggleCollapse?: (groupId: number) => void
   onTogglePin: (group: Group) => void
   registerSection: (id: number, element: HTMLElement | null) => void
   onDeleteSite: (site: Site) => void
@@ -449,6 +460,8 @@ function GroupSection({
   const { confirm } = useUi()
   const [renaming, setRenaming] = useState(false)
   const isCollapsed = collapsed && sortable
+  const Card = editing ? SortableSite : BrowsingSite
+  const siteIds = useMemo(() => group.sites.map((site) => `s-${site.id}`), [group.sites])
   const { setNodeRef, attributes, listeners, transform, transition, isDragging } = useSortable({
     id: `g-${group.id}`,
     data: { pinned: group.pinned },
@@ -504,13 +517,13 @@ function GroupSection({
         ) : (
           <div
             className="flex min-w-0 items-center gap-1.5 cursor-pointer select-none group/title"
-            onClick={onToggleCollapse}
+            onClick={() => onToggleCollapse?.(group.id)}
             role="button"
             tabIndex={0}
             onKeyDown={(event) => {
               if (event.key === 'Enter' || event.key === ' ') {
                 event.preventDefault()
-                onToggleCollapse()
+                onToggleCollapse?.(group.id)
               }
             }}
             aria-expanded={!isCollapsed}
@@ -572,7 +585,7 @@ function GroupSection({
         )}
       </header>
 
-      <SortableContext items={group.sites.map((s) => `s-${s.id}`)} strategy={view === 'list' ? verticalListSortingStrategy : rectSortingStrategy}>
+      <SortableContext items={siteIds} strategy={view === 'list' ? verticalListSortingStrategy : rectSortingStrategy}>
         {isCollapsed ? null : group.sites.length === 0 ? (
           <div className="rounded-card border border-dashed border-line px-4 py-7 text-center text-sm text-faint">
             {editing ? '把卡片拖到这里，或点击右上角「添加」' : '这个分组还没有书签'}
@@ -581,18 +594,18 @@ function GroupSection({
           // Small cards carry their edit buttons above the top edge, which needs taller row gaps
           <div className={`${GRID[view]} ${view === 'small' && editing ? 'gap-y-5 pt-1.5' : ''}`}>
             {group.sites.map((site, index) => (
-              <SortableSite
+              <Card
                 openInNewTab={openInNewTab}
                 defaultIntranet={defaultIntranet}
                 key={site.id}
                 site={site}
                 view={view}
-                index={index}
+                entranceDelay={animate && index < 12 ? index * 30 : undefined}
                 editing={editing}
                 sortable={sortable}
                 matchedLinks={matchedLinks}
-                onEdit={() => onEditSite(site.id)}
-                onDelete={() => onDeleteSite(site)}
+                onEdit={onEditSite}
+                onDelete={onDeleteSite}
                 onContextMenu={onContextMenu}
                 dragJustEndedRef={dragJustEndedRef}
               />
@@ -602,31 +615,47 @@ function GroupSection({
       </SortableContext>
     </section>
   )
-}
+})
 
 interface SortableSiteProps {
   openInNewTab: boolean
   defaultIntranet?: boolean
   site: Site
   view: View
-  index: number
+  entranceDelay?: number
   editing: boolean
   sortable: boolean
   matchedLinks: Set<number>
-  onEdit: () => void
-  onDelete: () => void
+  onEdit: (siteId: number) => void
+  onDelete: (site: Site) => void
   onContextMenu: (e: React.MouseEvent, site: Site) => void
   dragJustEndedRef: React.RefObject<boolean>
 }
 
-function SortableSite({ site, view, index, editing, sortable, matchedLinks, onEdit, onDelete, onContextMenu, dragJustEndedRef, openInNewTab, defaultIntranet }: SortableSiteProps) {
-  const act = useAct()
-  const { setNodeRef, attributes, listeners, transform, transition, isDragging } = useSortable({ id: `s-${site.id}`, disabled: !sortable })
+// Long-press needs only a draggable source. Register drop targets and measure their
+// positions once editing starts, including when it starts with a long press.
+const BrowsingSite = memo(function BrowsingSite(props: SortableSiteProps) {
+  const drag = useDraggable({ id: `s-${props.site.id}`, disabled: !props.sortable })
+  return <SiteFrame {...props} drag={drag} />
+})
 
+const SortableSite = memo(function SortableSite(props: SortableSiteProps) {
+  const drag = useSortable({ id: `s-${props.site.id}`, disabled: !props.sortable })
+  return <SiteFrame {...props} drag={drag} style={{ transform: CSS.Translate.toString(drag.transform), transition: drag.transition }} />
+})
+
+interface FrameProps extends SortableSiteProps {
+  drag: Pick<ReturnType<typeof useDraggable>, 'setNodeRef' | 'attributes' | 'listeners' | 'isDragging'>
+  style?: React.CSSProperties
+}
+
+function SiteFrame({ site, view, entranceDelay, editing, sortable, matchedLinks, onEdit, onDelete, onContextMenu, dragJustEndedRef, openInNewTab, defaultIntranet, drag, style }: FrameProps) {
+  const act = useAct()
+  const { setNodeRef, attributes, listeners, isDragging } = drag
   return (
     <div
       ref={setNodeRef}
-      style={{ transform: CSS.Translate.toString(transform), transition }}
+      style={style}
       // An open link menu has to sit above the cards after this one
       className={`relative select-none [-webkit-touch-callout:none] has-[[data-open]]:z-20 ${isDragging ? 'opacity-30' : ''}`}
       onContextMenu={(e) => onContextMenu(e, site)}
@@ -639,7 +668,7 @@ function SortableSite({ site, view, index, editing, sortable, matchedLinks, onEd
       {...listeners}
     >
       {/* The entrance animation lives on an inner element so it doesn't fight the drag transform */}
-      <div className="h-full animate-rise" style={{ animationDelay: `${Math.min(index, 12) * 30}ms` }}>
+      <div className="h-full animate-rise" style={entranceDelay === undefined ? { animation: 'none' } : { animationDelay: `${entranceDelay}ms` }}>
         <SiteCard
           openInNewTab={openInNewTab}
           defaultIntranet={defaultIntranet}
@@ -647,10 +676,10 @@ function SortableSite({ site, view, index, editing, sortable, matchedLinks, onEd
           view={view}
           editing={editing}
           matchedLinks={matchedLinks}
-          handleProps={sortable ? { ...attributes, ...listeners } : { hidden: true }}
-          onEdit={onEdit}
-          onDelete={onDelete}
-          onDeleteLink={(linkId) => void act(() => api.deleteLink(linkId))}
+          handleProps={!editing ? undefined : sortable ? { ...attributes, ...listeners } : { hidden: true }}
+          onEdit={editing ? () => onEdit(site.id) : undefined}
+          onDelete={editing ? () => onDelete(site) : undefined}
+          onDeleteLink={editing ? (linkId) => void act(() => api.deleteLink(linkId)) : undefined}
         />
       </div>
     </div>

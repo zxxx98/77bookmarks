@@ -1,5 +1,4 @@
-import { useQuery } from '@tanstack/react-query'
-import { api } from '../api'
+import { useLazyIcon } from '../lazy-icons'
 import { useState, type CSSProperties } from 'react'
 import type { Site } from '../../shared/types'
 import { hostOf } from '../../shared/url'
@@ -52,8 +51,10 @@ export function SiteIcon({ site, size = 40 }: { site: Pick<Site, 'id' | 'origin'
   const isPrivate = usePrivateActive()
   // Where the platform serves icons as pictures the browser caches them; elsewhere they are read from the local store
   const direct = platform.iconSrc
-  const cached = useQuery({ queryKey: ['icon', site.id, site.iconVersion], queryFn: () => api.icon(site.id), enabled: !direct && site.iconVersion > 0 && !isPrivate, staleTime: Infinity })
-  const stored = direct ? (site.iconVersion > 0 ? direct(site.id, site.iconVersion) : undefined) : cached.data
+  const discover = site.iconVersion === 0 && !site.iconUrl
+  const read = !direct && site.iconVersion > 0
+  const cached = useLazyIcon(site.id, !isPrivate && (discover || read) ? site.iconVersion : null)
+  const stored = direct ? (site.iconVersion > 0 ? direct(site.id, site.iconVersion) : undefined) : cached.src
   const src = isPrivate ? undefined : [site.iconUrl, stored].find((source) => source && !failed.includes(source))
   const borderRadius = styleId === 'swiss' ? 0 : Math.round(size * 0.22)
   const boxStyle: CSSProperties = { width: size, height: size, borderRadius }
@@ -84,6 +85,7 @@ export function SiteIcon({ site, size = 40 }: { site: Pick<Site, 'id' | 'origin'
   const useMono = styleId === 'linear' || styleId === 'swiss'
   return (
     <span
+      ref={cached.ref}
       aria-hidden
       className={`grid shrink-0 place-items-center font-semibold uppercase ${useMono ? 'font-mono' : ''}`}
       style={{

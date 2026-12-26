@@ -33,7 +33,7 @@ export interface SyncStatus {
   deviceId: string
   /** True once this device has synced at least once, so deletions can be recognised */
   synced: boolean
-  /** Local data differs from the common ancestor, i.e. there is something to upload */
+  /** Whether an enabled sync has local changes to upload */
   dirty: boolean
 }
 
@@ -63,6 +63,8 @@ export interface SyncTransport {
 
 export interface SyncOutcome {
   status: 'synced' | 'unchanged' | 'disabled' | 'busy'
+  /** A merge committed changes to local data during this cycle. */
+  changed?: boolean
   stats?: MergeStats
   version?: string
 }

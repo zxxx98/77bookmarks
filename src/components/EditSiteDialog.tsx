@@ -1,3 +1,6 @@
+import { useQueryClient } from '@tanstack/react-query'
+import { updateIconCache } from '../board-cache'
+import { iconChange } from '../storage/changes'
 import { ImageUp, LoaderCircle, RefreshCw, Trash2 } from 'lucide-react'
 import { useRef, useState, type ChangeEvent, type FormEvent } from 'react'
 import { MAX_SITE_DESCRIPTION_LENGTH, type Desktop, type DesktopSummary, type Site } from '../../shared/types'
@@ -60,10 +63,21 @@ function Editor({ site, desktop, desktops }: { site: Site; desktop: Desktop; des
   const [iconUrl, setIconUrl] = useState(site.iconUrl ?? '')
   const groupId = groups.find((g) => g.sites.some((s) => s.id === site.id))?.id
 
-  const changeIcon = async (action: () => Promise<unknown>, success: string) => {
+  const client = useQueryClient()
+  const changeIcon = async (action: () => ReturnType<typeof api.setIcon>, success: string) => {
+    const generation = privateSpace.generation()
     setIconBusy(true)
-    await act(action, success)
-    setIconBusy(false)
+    try {
+      const result = await action()
+      if (generation !== privateSpace.generation()) return
+      updateIconCache(client, iconChange(site.id, result))
+      setIconUrl(result.iconUrl ?? '')
+      toast(success)
+    } catch (error) {
+      toast(error instanceof Error ? error.message : '图标更新失败', 'error')
+    } finally {
+      setIconBusy(false)
+    }
   }
 
   const upload = async (event: ChangeEvent<HTMLInputElement>) => {
@@ -82,7 +96,7 @@ function Editor({ site, desktop, desktops }: { site: Site; desktop: Desktop; des
     setIconBusy(true)
     // Validate the address in the browser, including local-network image URLs.
     if (await canLoadImage(url)) {
-      if (await act(() => api.setIcon(site.id, { url }), '图标已更新')) setIconUrl(url)
+      await changeIcon(() => api.setIcon(site.id, { url }), '图标已更新')
     } else {
       toast('无法加载这个地址的图片', 'error')
     }
@@ -140,7 +154,7 @@ function Editor({ site, desktop, desktops }: { site: Site; desktop: Desktop; des
               <button
                 className="btn btn-soft h-7 px-2 text-xs"
                 disabled={iconBusy}
-                onClick={() => changeIcon(() => api.removeIcon(site.id), '已改用字母图标').then(() => setIconUrl(''))}
+                onClick={() => changeIcon(() => api.removeIcon(site.id), '已改用字母图标')}
               >
                 移除
               </button>

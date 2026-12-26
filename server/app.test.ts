@@ -193,7 +193,14 @@ describe('data requests', () => {
     expect(decoder.decode((await reader.read()).value)).toContain('retry:')
     await rpc({ cookie }, 'board')
     await rpc({ cookie }, 'addTodo', '提醒')
-    expect(decoder.decode((await reader.read()).value)).toBe('event: changed\ndata: 1\n\n')
+    expect(decoder.decode((await reader.read()).value)).toBe('event: changed\ndata: {"kind":"todos"}\n\n')
+    const { siteId } = (await rpc({ cookie }, 'addBookmark', 'https://icons.example.com')).value
+    expect(decoder.decode((await reader.read()).value)).toContain('{"kind":"board"}')
+    const icon = await rpc({ cookie }, 'setIcon', siteId, { onlyIfMissing: true })
+    const event = decoder.decode((await reader.read()).value)
+    expect(JSON.parse(event.split('data: ')[1])).toEqual({
+      kind: 'icon', id: siteId, iconUrl: null, iconVersion: icon.value.iconVersion, automatic: true,
+    })
     await reader.cancel()
   })
 })

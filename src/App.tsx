@@ -2,7 +2,7 @@ import { preferences } from './preferences'
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowUpRight, BookmarkPlus, LoaderCircle, SearchX } from 'lucide-react'
 import { motion } from 'motion/react'
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type TouchEvent } from 'react'
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore, type TouchEvent } from 'react'
 import { newsSectionsOf } from '../shared/news'
 import type { SystemSettings } from '../shared/settings'
 import type { BoardPage, View } from '../shared/types'
@@ -11,7 +11,7 @@ import { parseBookmarkUrl } from '../shared/url'
 import { api } from './api'
 import { platform } from './platform'
 import { onDataChanged } from './storage/client'
-import { updateBoardCache } from './board-cache'
+import { updateBoardCache, updateIconCache } from './board-cache'
 import { recordClick } from './clicks'
 import { AddBookmarkDialog } from './components/AddBookmarkDialog'
 import { BoardView } from './components/BoardView'
@@ -25,7 +25,6 @@ import { TodoPanel } from './components/TodoPanel'
 import { TopBar } from './components/TopBar'
 import { UsageDialog } from './components/UsageDialog'
 import { SEARCH_ENGINES, SearchEngineIcon, useSearchEngine } from './engines'
-import { useLazyIcons } from './lazy-icons'
 import { searchBoard } from './search'
 import { readSettings } from './settings'
 import { snapshot } from './snapshot'
@@ -85,15 +84,22 @@ export default function App() {
     if (platform.kind !== 'extension') return
     // New tabs pull remote edits through the single background engine. Disabled sync
     // returns immediately without making network requests.
-    void api.syncStatus().then(({ config }) => { if (config.enabled) return api.syncNow() }).catch(() => undefined)
+    void api.syncNow(false).catch(() => undefined)
   }, [])
 
-  useEffect(() => onDataChanged(() => {
-    // Another tab, the toolbar popup or the context menu may have changed local data.
-    for (const key of ['board', 'board-search', 'todos', 'usage', 'settings']) {
-      void queryClient.invalidateQueries({ queryKey: [key] })
+  useEffect(() => onDataChanged((change) => {
+    if (change.kind === 'sync') return
+    if (change.kind === 'icon') {
+      if (!isPrivate && !privateSpace.active()) updateIconCache(queryClient, change)
+      return
     }
-  }), [queryClient])
+    const keys = change.kind === 'todos' ? ['todos']
+      : change.kind === 'settings' ? ['settings', 'board']
+      : change.kind === 'board' ? ['board', 'board-search', 'usage']
+      : change.kind === 'click' ? (systemSettings.autoSortByUsage ? ['usage', 'board'] : ['usage'])
+      : ['board', 'board-search', 'todos', 'usage', 'settings']
+    for (const key of keys) void queryClient.invalidateQueries({ queryKey: [key] })
+  }), [queryClient, isPrivate, systemSettings.autoSortByUsage])
 
   useEffect(() => {
     if (!board.data || board.isPlaceholderData) return
@@ -174,6 +180,7 @@ function Home({ board, desktopId, onSelectDesktop, loading, loadError, staleErro
   const [engine] = useSearchEngine()
   const [query, setQuery] = useState('')
   const [editing, setEditing] = useState(false)
+  const startEditing = useCallback(() => setEditing(true), [])
   // null closes the dialog; an empty string opens it without a pasted URL
   const [addingUrl, setAddingUrl] = useState<string | null>(null)
   const [creatingGroup, setCreatingGroup] = useState<{ id: number; name: string } | null>(null)
@@ -244,11 +251,9 @@ function Home({ board, desktopId, onSelectDesktop, loading, loadError, staleErro
     },
     [queryClient, toast, desktop.id],
   )
-  const result = useMemo(() => searchBoard(desktop.groups, query), [desktop.groups, query])
-  const searching = query.trim() !== ''
-
-  // Fetching an icon would tell the site, or the server, which sites a private space holds
-  useLazyIcons(loading || isPrivate ? undefined : desktop)
+  const filter = useDeferredValue(query.trim())
+  const result = useMemo(() => searchBoard(desktop.groups, filter), [desktop.groups, filter])
+  const searching = filter !== ''
 
   const [collapsedGroupIds, setCollapsedGroupIds] = useState<Set<number>>(() => {
     try {
@@ -312,7 +317,7 @@ function Home({ board, desktopId, onSelectDesktop, loading, loadError, staleErro
         return item ? [{ desktop: item, count: match.count }] : []
       })
   }, [otherMatches.data, desktops, desktop.id, query, searchTerm, searching])
-  const editingSite = desktop.groups.flatMap((g) => g.sites).find((s) => s.id === editingSiteId) ?? null
+  const editingSite = editingSiteId === null ? null : desktop.groups.flatMap((g) => g.sites).find((s) => s.id === editingSiteId) ?? null
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -401,20 +406,22 @@ function Home({ board, desktopId, onSelectDesktop, loading, loadError, staleErro
   }, [engine, query, openInNewTab])
 
   const handleSearchBookmark = useCallback(() => {
-    if (!result.firstUrl) return
-    if (result.firstTarget) recordClick(result.firstTarget)
-    if (result.firstIntranetUrl) {
+    // Shift+Enter must use what was just typed, even before the deferred board commits.
+    const match = query.trim() === filter ? result : searchBoard(desktop.groups, query)
+    if (!match.firstUrl) return
+    if (match.firstTarget) recordClick(match.firstTarget)
+    if (match.firstIntranetUrl) {
       openBookmark({
-        title: result.firstTitle ?? result.firstUrl,
-        extranetUrl: result.firstUrl,
-        intranetUrl: result.firstIntranetUrl,
+        title: match.firstTitle ?? match.firstUrl,
+        extranetUrl: match.firstUrl,
+        intranetUrl: match.firstIntranetUrl,
         openInNewTab,
         defaultIntranet: defaultIntranet !== false,
       })
       return
     }
-    navigateToUrl(result.firstUrl, openInNewTab)
-  }, [result.firstUrl, result.firstIntranetUrl, result.firstTitle, result.firstTarget, openInNewTab, defaultIntranet, openBookmark])
+    navigateToUrl(match.firstUrl, openInNewTab)
+  }, [query, filter, result, desktop.groups, openInNewTab, defaultIntranet, openBookmark])
 
   return (
     <>
@@ -523,7 +530,7 @@ function Home({ board, desktopId, onSelectDesktop, loading, loadError, staleErro
               collapsedGroupIds={collapsedGroupIds}
               onToggleGroupCollapse={toggleGroupCollapse}
               onEditSite={setEditingSiteId}
-              onStartEditing={() => setEditing(true)}
+              onStartEditing={startEditing}
             />
           )}
 

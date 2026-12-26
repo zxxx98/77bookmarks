@@ -1,3 +1,4 @@
+import type { DataChange } from './changes'
 import { platform } from '../platform'
 import { privateSpace } from '../private/session'
 
@@ -10,4 +11,4 @@ export { DATA_CHANGED, DATA_MESSAGE, SYNC_MESSAGE } from './messages'
 export const call: typeof platform.call = (method, ...args) =>
   privateSpace.handles(method) ? privateSpace.call(method, args) as never : platform.call(method, ...args)
 export const syncCall: typeof platform.syncCall = (method, ...args) => platform.syncCall(method, ...args)
-export const onDataChanged = (listener: () => void) => platform.onDataChanged(listener)
+export const onDataChanged = (listener: (change: DataChange) => void) => platform.onDataChanged(listener)

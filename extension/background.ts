@@ -1,4 +1,5 @@
 import { LocalService, READ_METHODS, SERVICE_METHODS, type ServiceMethod } from '../src/storage/service'
+import { changeFor, iconChange, type DataChange } from '../src/storage/changes'
 import { DATA_CHANGED, DATA_MESSAGE, NEWS_ARTICLE_MESSAGE, NEWS_MESSAGE, SYNC_MESSAGE, TITLE_MESSAGE } from '../src/storage/messages'
 import { SYNC_METHODS, runSyncMethod } from '../src/sync/control'
 import { fetchTitleHtml } from '../src/title-fetch'
@@ -9,6 +10,9 @@ import { attachContextMenuHandler, registerContextMenus, reportAddResult } from 
 import { describeResult, isBookmarkable } from './lib'
 
 const service = new LocalService()
+function announce(change: DataChange = { kind: 'all' }) {
+  void chrome.runtime.sendMessage({ type: DATA_CHANGED, change }).catch(() => undefined)
+}
 const readNewsFeed = createNewsFeedReader()
 
 /** Fires once, half a minute after the last local change, to upload it */
@@ -71,9 +75,10 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   void run.apply(service, message.args).then((value) => {
     respond({ ok: true, value })
     if (!READ_METHODS.has(method)) {
-      void chrome.runtime.sendMessage({ type: DATA_CHANGED }).catch(() => undefined)
-      // Uploading straight away would fight with the next edit, so it waits a moment
-      if (method !== 'setIcon' || (message.args[1]?.url !== undefined)) void soon()
+      const change = changeFor(method, message.args, value)
+      announce(change)
+      // Automatic discovery only fills a local cache. Manual changes can clear a synced URL.
+      if (change.kind !== 'icon' || !change.automatic) void soon()
     }
   }, (error) => respond({ ok: false, error: error instanceof Error ? error.message : '保存失败，请重试' }))
   return true // Keep the response port alive until the IndexedDB transaction commits.
@@ -88,12 +93,12 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     respond({ ok: false, error: '无效的同步请求' })
     return
   }
-  void runSyncMethod(service, method, Array.isArray(message.args) ? message.args : []).then(({ value, changed }) => {
-    respond({ ok: true, value, changed })
+  void runSyncMethod(service, method, Array.isArray(message.args) ? message.args : []).then(({ value, notify }) => {
+    respond({ ok: true, value, changed: notify === 'all' })
     if (method === 'configure') void schedule()
-    if (changed) void chrome.runtime.sendMessage({ type: DATA_CHANGED }).catch(() => undefined)
+    if (notify) announce({ kind: notify })
   }, (error) => {
-    void chrome.runtime.sendMessage({ type: DATA_CHANGED }).catch(() => undefined)
+    announce()
     respond({ ok: false, error: error instanceof Error ? error.message : '同步失败，请重试' })
   })
   return true
@@ -102,44 +107,42 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
 /** Arms the alarms for the current configuration; no alarm is set while syncing is off */
 async function schedule() {
   await chrome.alarms.clear(SYNC_TICK)
-  const { config, dirty } = await service.syncStatus()
+  const config = await service.syncConfig()
   if (!config.enabled) {
     await chrome.alarms.clear(SYNC_SOON)
     return
   }
   chrome.alarms.create(SYNC_TICK, { periodInMinutes: 15, delayInMinutes: 15 })
-  if (dirty) void soon()
+  if ((await service.syncStatus()).dirty) void soon()
 }
 
 async function soon() {
-  const { config } = await service.syncStatus()
+  const config = await service.syncConfig()
   if (!config.enabled) return
   if (!(await chrome.alarms.get(SYNC_SOON))) chrome.alarms.create(SYNC_SOON, { delayInMinutes: 0.5 })
 }
 
-async function runSync(force: boolean) {
-  if (!(await service.syncStatus()).config.enabled) return
+async function runSync() {
   try {
-    const { value, changed } = await runSyncMethod(service, 'now', [force])
-    if (changed) void chrome.runtime.sendMessage({ type: DATA_CHANGED }).catch(() => undefined)
-    return value
+    const { notify } = await runSyncMethod(service, 'now', [false])
+    if (notify) announce({ kind: notify })
   } catch {
-    void chrome.runtime.sendMessage({ type: DATA_CHANGED }).catch(() => undefined)
+    announce()
     // The reason is kept in the sync state and shown in the settings page.
   }
 }
 
 chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name === SYNC_SOON || alarm.name === SYNC_TICK) void runSync(true)
+  if (alarm.name === SYNC_SOON || alarm.name === SYNC_TICK) void runSync()
 })
 
-chrome.runtime.onStartup.addListener(() => { void schedule(); void runSync(true) })
+chrome.runtime.onStartup.addListener(() => { void schedule(); void runSync() })
 
 chrome.runtime.onInstalled.addListener(({ reason }) => {
   registerContextMenus()
   if (reason === 'install') void chrome.tabs.create({ url: chrome.runtime.getURL('index.html') })
   void schedule()
-  void runSync(true)
+  void runSync()
 })
 
 attachContextMenuHandler(add)
@@ -153,12 +156,12 @@ async function add(url: string, title: string | undefined, tab: chrome.tabs.Tab 
     const target = await chrome.storage.local.get(['desktopId', 'groupId'])
     const result = await service.addBookmark(url, Number(target.desktopId) || 0, Number(target.groupId) || undefined, title)
     await reportAddResult(tab, describeResult(result))
-    void chrome.runtime.sendMessage({ type: DATA_CHANGED }).catch(() => undefined)
+    announce({ kind: 'board' })
     void soon()
     // Fetch only from Chrome's favicon cache; saving the bookmark never waits on the network.
     if (result.result === 'site_created') {
-      await service.setIcon(result.siteId).catch(() => undefined)
-      void chrome.runtime.sendMessage({ type: DATA_CHANGED }).catch(() => undefined)
+      await service.setIcon(result.siteId, { onlyIfMissing: true })
+        .then((icon) => announce(iconChange(result.siteId, icon, true)), () => undefined)
     }
   } catch (error) { await reportAddResult(tab, error instanceof Error ? error.message : '添加失败', true) }
 }

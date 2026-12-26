@@ -24,6 +24,7 @@ function when(value: number | null | undefined) {
 
 /** Shows a summary of what the last sync did, in the order the merge reports it */
 function summary(status: SyncStatus) {
+  if (!status.config.enabled) return '未启用'
   if (status.state.lastError) return '同步失败'
   if (!status.synced) return '尚未同步'
   if (status.dirty) return '有本地改动待上传'
@@ -61,7 +62,7 @@ export function SyncSettings({ onBusyChange, importBusy }: Props) {
   }, [])
 
   // A sync may also run in the background worker, so the panel follows the data events
-  useEffect(() => onDataChanged(() => { void refresh() }), [])
+  useEffect(() => onDataChanged((change) => { if (change.kind !== 'icon' || !change.automatic) void refresh() }), [])
 
   const origin = (() => {
     try {

@@ -1,3 +1,4 @@
+import type { DataChange } from '../storage/changes'
 import type { AccessTokenStatus, UpdateStatus, UpdateTriggerResult } from '../../shared/types'
 import type { NewsArticle, NewsFeedResult, NewsItem, NewsSection } from '../../shared/news'
 import type { LocalService, ServiceMethod } from '../storage/service'
@@ -17,7 +18,7 @@ export interface Platform {
   /** Cloud-sync requests do network work, so they travel apart from data requests */
   syncCall<K extends SyncMethod>(method: K, ...args: unknown[]): Promise<SyncResults[K]>
   /** Calls back whenever the data changed somewhere else: another tab, device or the clipper */
-  onDataChanged(listener: () => void): () => void
+  onDataChanged(listener: (change: DataChange) => void): () => void
   /**
    * Address a stored icon can be loaded from as a picture, which lets the browser cache it.
    * Absent where icons are read from the local store.

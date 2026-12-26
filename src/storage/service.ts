@@ -9,6 +9,7 @@ import { MAX_CHUNKS, parseChunks, restoreVault, type Vault } from '../../shared/
 import { EMPTY_SYNC_CONFIG, EMPTY_SYNC_STATE, isSyncKind, type SyncConfig, type SyncState, type SyncStatus } from '../sync/types'
 import { changed, entity, openLocalDatabase, sorted, STORES, SYNC_STORE, VAULT_STORE, type DesktopRow, type Entity, type GroupRow, type LinkRow, type LocalDatabase, type SettingsRow, type SiteRow, type SyncTransaction, type TodoRow, type WriteTransaction } from './db'
 import { applySnapshot, buildSnapshot, snapshotOf } from './sync-snapshot'
+import { ICON_BATCH_SIZE } from './messages'
 import { deriveSyncId } from './uuid'
 
 const MAX_DESKTOPS = 20
@@ -56,13 +57,13 @@ export class LocalService {
   private database: Promise<LocalDatabase> | undefined
   constructor(private open: () => Promise<LocalDatabase> = openLocalDatabase, private options: ServiceOptions = { fetchIcon: cachedFavicon }) {}
   private db() { return this.database ??= this.open().catch((error) => { this.database = undefined; throw error }) }
-  private async write<T>(run: (tx: WriteTransaction) => Promise<T>): Promise<T> {
+  private async write<T>(run: (tx: WriteTransaction) => Promise<T>, options: { skipSort?: boolean } = {}): Promise<T> {
     const db = await this.db()
     const tx = db.transaction([...STORES], 'readwrite')
     const settled = tx.done.catch(() => undefined)
     try {
       const result = await run(tx)
-      await this.sortSitesByUsage(tx)
+      if (!options.skipSort) await this.sortSitesByUsage(tx)
       await tx.done
       return result
     } catch (error) {
@@ -493,12 +494,24 @@ export class LocalService {
     return { since: rows.settings.find((s) => s.key === 'since')?.value as number ?? null, sites: rows.sites.map((s) => ({ ...s, groupName: rows.groups.find((g) => g.id === s.groupId)?.name ?? '', links: rows.links.filter((l) => l.siteId === s.id) })) }
   }
   async icon(id: number): Promise<string | null> { return (await (await this.db()).get('icons', id))?.dataUrl ?? null }
-  async setIcon(id: number, source: { dataUrl?: string; url?: string } = {}) {
+  async icons(ids: number[]) {
+    if (!idsValid(ids) || ids.length > ICON_BATCH_SIZE) throw new Error('无效的图标请求')
+    const tx = (await this.db()).transaction('icons', 'readonly')
+    const rows = await Promise.all(ids.map((id) => tx.objectStore('icons').get(id)))
+    await tx.done
+    return rows.map((row) => row?.dataUrl ?? null)
+  }
+  async setIcon(id: number, source: { dataUrl?: string; url?: string; onlyIfMissing?: boolean } = {}) {
+    const existing = (site: SiteRow) => ({ ...ok, iconUrl: site.iconUrl, iconVersion: site.iconVersion })
+    const hasIconChoice = (site: SiteRow) => site.iconVersion !== 0 || site.iconUrl !== null
+    let fetchedOrigin: string | undefined
     let dataUrl = source.dataUrl ? validateIcon(source.dataUrl) : null
     const url = source.url ? parseIconUrl(source.url) : null
     if (source.url && !url) throw new Error('无效的图片地址')
     if (!dataUrl && !url) {
       const site = requireRow(await (await this.db()).get('sites', id), '卡片')
+      if (source.onlyIfMissing && hasIconChoice(site)) return existing(site)
+      fetchedOrigin = site.origin
       try {
         const found = await this.options.fetchIcon(site.origin)
         if (found) dataUrl = validateIcon(found)
@@ -507,6 +520,8 @@ export class LocalService {
     }
     return this.write(async (tx) => {
       const row = requireRow(await tx.objectStore('sites').get(id), '卡片')
+      // A manual choice or a sync may have won while discovery was in flight.
+      if (source.onlyIfMissing && (hasIconChoice(row) || row.origin !== fetchedOrigin)) return existing(row)
       if (dataUrl) await tx.objectStore('icons').put({ siteId: id, dataUrl })
       else await tx.objectStore('icons').delete(id)
       const iconVersion = dataUrl ? Math.max(Date.now(), row.iconVersion + 1) : 0
@@ -514,15 +529,15 @@ export class LocalService {
       // leaves the modification time alone.
       await tx.objectStore('sites').put({ ...row, iconUrl: url, iconVersion, updatedAt: url === row.iconUrl ? row.updatedAt : Math.max(Date.now(), row.updatedAt + 1) })
       return { ...ok, iconUrl: url, iconVersion }
-    })
+    }, { skipSort: true })
   }
   async removeIcon(id: number) {
     return this.write(async (tx) => {
       const row = requireRow(await tx.objectStore('sites').get(id), '卡片')
       await tx.objectStore('icons').delete(id)
       await tx.objectStore('sites').put({ ...row, iconUrl: null, iconVersion: -1, updatedAt: row.iconUrl === null ? row.updatedAt : Math.max(Date.now(), row.updatedAt + 1) })
-      return ok
-    })
+      return { ...ok, iconVersion: -1, iconUrl: null }
+    }, { skipSort: true })
   }
   async exportBackup(desktopId?: number) {
     const db = await this.db()
@@ -597,14 +612,18 @@ export class LocalService {
     return this.importBackup({ version: 2, desktops: [desktop] }, 'append')
   }
 
-  /** What the settings page and the sync engine need to know about the cloud copy */
+  /** Most callers only need the switch or credentials, never the last cloud snapshot. */
+  async syncConfig(): Promise<SyncConfig> {
+    const record = await (await this.db()).get('sync', 'config')
+    return record?.key === 'config' ? record.config : EMPTY_SYNC_CONFIG
+  }
+  /** Only the settings page and the startup scheduler need an exact dirty check. */
   async syncStatus(): Promise<SyncStatus> {
     const { deviceId, config, state, base } = await this.syncRecords()
-    const snapshot = await buildSnapshot(await this.db(), deviceId)
     return {
       config, state, deviceId,
       synced: base !== null,
-      dirty: base === null || snapshotFingerprint(snapshot) !== snapshotFingerprint(base),
+      dirty: config.enabled && (base === null || snapshotFingerprint(await buildSnapshot(await this.db(), deviceId)) !== snapshotFingerprint(base)),
     }
   }
   async updateSyncConfig(patch: Partial<SyncConfig>): Promise<SyncConfig> {
@@ -644,7 +663,7 @@ export class LocalService {
    * version that was just merged, so an upload that fails loses nothing and the next run
    * still compares against the right version.
    */
-  async mergeRemote(remote: SyncSnapshot | null): Promise<{ snapshot: SyncSnapshot; stats: MergeStats }> {
+  async mergeRemote(remote: SyncSnapshot | null): Promise<{ snapshot: SyncSnapshot; stats: MergeStats; changed: boolean; needsPush: boolean }> {
     return this.writeSync(async (tx) => {
       const read = async () => {
         const [desktops, groups, sites, links, todos, settings, vault] = await Promise.all([
@@ -658,7 +677,14 @@ export class LocalService {
       const [deviceRecord, baseRecord] = await Promise.all([store.get('device'), store.get('base')])
       const deviceId = (deviceRecord as { deviceId?: string } | undefined)?.deviceId ?? ''
       const base = (baseRecord as { snapshot?: SyncSnapshot | null } | undefined)?.snapshot ?? null
-      let local = snapshotOf(await read(), deviceId)
+      const original = snapshotOf(await read(), deviceId)
+      const originalContent = snapshotFingerprint(original)
+      const remoteContent = remote && snapshotFingerprint(remote)
+      if (base && originalContent === remoteContent && originalContent === snapshotFingerprint(base)) {
+        const stats = { added: 0, updated: 0, deleted: 0, conflicts: 0 }
+        return { snapshot: original, stats, changed: false, needsPush: false }
+      }
+      let local = original
       const pristine = !base && remote && local.desktops.length === 1 && local.groups.length === 1
         && local.desktops[0].syncId === DEFAULT_DESKTOP_SYNC_ID && local.desktops[0].updatedAt === 0
         && local.groups[0].syncId === DEFAULT_GROUP_SYNC_ID && local.groups[0].updatedAt === 0
@@ -666,11 +692,16 @@ export class LocalService {
       // An untouched board takes the cloud copy as it is, but may already hold private spaces
       if (pristine) local = { ...remote, deviceId, ...(local.vault ? { vault: local.vault } : {}) }
       const { snapshot, stats } = mergeSnapshots(pristine ? remote : remote ? base : null, local, remote ?? local)
+      // Compare the repaired result against the actual board, including settings, counters
+      // and vault changes. A pristine install may have substituted the remote for local.
+      const changed = originalContent !== snapshotFingerprint(snapshot)
+      await store.put({ key: 'base', snapshot: remote })
+      if (!changed) return { snapshot: original, stats, changed, needsPush: originalContent !== remoteContent }
       await applySnapshot(tx, snapshot)
       await this.sortSitesByUsage(tx)
-      await store.put({ key: 'base', snapshot: remote })
       // Rebuilt from the records that were actually written, so the upload matches the database
-      return { snapshot: snapshotOf(await read(), deviceId), stats }
+      const saved = snapshotOf(await read(), deviceId)
+      return { snapshot: saved, stats, changed, needsPush: !remote || snapshotFingerprint(saved) !== remoteContent }
     })
   }
   /** The whole board as one snapshot, which is how a private space is put away */
@@ -729,5 +760,5 @@ export class LocalService {
 }
 
 export type ServiceMethod = { [K in keyof LocalService]: LocalService[K] extends (...args: never[]) => unknown ? K : never }[keyof LocalService]
-export const READ_METHODS = new Set<ServiceMethod>(['board', 'search', 'settings', 'todos', 'usage', 'icon', 'exportBackup', 'vaultRead'])
-export const SERVICE_METHODS: ServiceMethod[] = ['board', 'search', 'settings', 'updateSettings', 'removeNewsSource', 'createDesktop', 'updateDesktop', 'deleteDesktop', 'createGroup', 'renameGroup', 'pinGroup', 'deleteGroup', 'addBookmark', 'updateSite', 'deleteSite', 'renameLink', 'deleteLink', 'order', 'todos', 'addTodo', 'updateTodo', 'deleteTodo', 'clearDoneTodos', 'orderTodos', 'recordClick', 'usage', 'icon', 'setIcon', 'removeIcon', 'exportBackup', 'importBackup', 'importChrome', 'vaultRead', 'vaultWrite']
+export const READ_METHODS = new Set<ServiceMethod>(['board', 'search', 'settings', 'todos', 'usage', 'icon', 'icons', 'exportBackup', 'vaultRead'])
+export const SERVICE_METHODS: ServiceMethod[] = ['board', 'search', 'settings', 'updateSettings', 'removeNewsSource', 'createDesktop', 'updateDesktop', 'deleteDesktop', 'createGroup', 'renameGroup', 'pinGroup', 'deleteGroup', 'addBookmark', 'updateSite', 'deleteSite', 'renameLink', 'deleteLink', 'order', 'todos', 'addTodo', 'updateTodo', 'deleteTodo', 'clearDoneTodos', 'orderTodos', 'recordClick', 'usage', 'icon', 'icons', 'setIcon', 'removeIcon', 'exportBackup', 'importBackup', 'importChrome', 'vaultRead', 'vaultWrite']

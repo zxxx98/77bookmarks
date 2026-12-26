@@ -23,6 +23,13 @@ describe('board search', () => {
     expect([...result.matchedLinks]).toEqual([100])
   })
 
+  it('reuses complete groups while still highlighting matching sub-links', () => {
+    const result = searchBoard(groups, 'a')
+    expect(result.groups[0]).toBe(groups[0])
+    expect([...result.matchedLinks]).toEqual([100])
+    expect(searchBoard(groups, 'mail').groups[0]).not.toBe(groups[0])
+  })
+
   it('has nothing to open without a query or a match', () => {
     expect(searchBoard(groups, ' ')).toMatchObject({ firstUrl: null, firstTarget: null })
     expect(searchBoard(groups, 'nothing')).toMatchObject({ firstUrl: null, firstTarget: null, groups: [] })

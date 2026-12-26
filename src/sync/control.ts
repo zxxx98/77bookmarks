@@ -26,8 +26,8 @@ function engineFor(service: LocalService) {
 
 export interface SyncCallResult {
   value: unknown
-  /** True when the cloud copy changed local data, so open pages should refresh */
-  changed: boolean
+  /** Only actual changes to the local board require a full refresh. */
+  notify?: 'all' | 'sync'
 }
 
 /**
@@ -37,17 +37,17 @@ export interface SyncCallResult {
 export async function runSyncMethod(service: LocalService, method: string, args: unknown[]): Promise<SyncCallResult> {
   switch (method) {
     case 'status':
-      return { value: await service.syncStatus(), changed: false }
+      return { value: await service.syncStatus() }
     case 'configure':
       if (engineFor(service).busy) throw new Error('正在同步，请完成后再修改连接设置')
-      return { value: await service.updateSyncConfig({ ...(args[0] as Partial<SyncConfig> | undefined) }), changed: false }
+      return { value: await service.updateSyncConfig({ ...(args[0] as Partial<SyncConfig> | undefined) }) }
     case 'test':
       // The page may test settings that have not been saved yet
       await testTransport({ ...EMPTY_SYNC_CONFIG, ...(args[0] as Partial<SyncConfig> | undefined) })
-      return { value: null, changed: false }
+      return { value: null }
     case 'now': {
       const outcome = await engineFor(service).run(args[0] !== false)
-      return { value: outcome, changed: outcome.status === 'synced' }
+      return { value: outcome, notify: outcome.status === 'disabled' ? undefined : outcome.changed ? 'all' : 'sync' }
     }
     default:
       throw new Error('无效的同步请求')

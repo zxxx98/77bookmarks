@@ -1,9 +1,10 @@
 import 'fake-indexeddb/auto'
 import { deleteDB } from 'idb'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SyncSnapshot } from '../../shared/sync'
 import { DEFAULT_SETTINGS } from '../../shared/settings'
 import { openLocalDatabase, type LocalDatabase } from '../storage/db'
+import * as snapshots from '../storage/sync-snapshot'
 import { LocalService } from '../storage/service'
 import { SyncEngine } from './engine'
 import { SyncConflictError, type RemoteSnapshot, type SyncTransport } from './types'
@@ -55,6 +56,7 @@ beforeEach(() => {
   cloud.pulls = 0
 })
 afterEach(async () => {
+  vi.restoreAllMocks()
   for (const db of databases) db.close()
   for (const name of names) await deleteDB(name)
   databases = []
@@ -64,6 +66,51 @@ afterEach(async () => {
 const sites = async (service: LocalService) => (await service.board()).desktop.groups.flatMap((group) => group.sites)
 
 describe('syncing a board between two devices', () => {
+  it('skips rewriting an unchanged board while recording sync success and advancing the ancestor', async () => {
+    const a = await device()
+    await a.service.addBookmark('https://keep.example.com/docs')
+    await a.engine.run()
+    const version = cloud.version
+    const apply = vi.spyOn(snapshots, 'applySnapshot')
+    const outcome = await a.engine.run()
+    expect(apply).not.toHaveBeenCalled()
+    expect(outcome).toMatchObject({ status: 'unchanged', changed: false })
+    expect(cloud.version).toBe(version)
+    expect((await a.service.syncStatus()).dirty).toBe(false)
+    // Only settings changed, so row counts alone would miss this update.
+    const b = await device()
+    await b.engine.run()
+    await b.service.updateSettings({ ...DEFAULT_SETTINGS, siteName: '远程修改' })
+    await b.engine.run()
+    expect((await a.engine.run()).changed).toBe(true)
+    expect((await a.service.settings()).siteName).toBe('远程修改')
+    expect((await a.service.syncStatus()).dirty).toBe(false)
+    expect((await a.engine.run()).changed).toBe(false)
+  })
+
+  it('uses only the configuration when deciding whether to start a sync', async () => {
+    const a = await device()
+    await a.service.updateSyncConfig({ enabled: false })
+    const build = vi.spyOn(snapshots, 'buildSnapshot')
+    expect(await a.engine.run()).toEqual({ status: 'disabled' })
+    expect((await a.service.syncStatus()).dirty).toBe(false)
+    expect(build).not.toHaveBeenCalled()
+    expect(cloud.pulls).toBe(0)
+  })
+
+  it('remembers remote changes across a push conflict even when the last merge is a no-op', async () => {
+    const a = await device()
+    const b = await device()
+    await a.engine.run()
+    await b.engine.run()
+    await a.service.addBookmark('https://remote.test')
+    await a.engine.run()
+    await b.service.addBookmark('https://local.test')
+    cloud.conflict = true
+    expect((await b.engine.run()).changed).toBe(true)
+    expect((await sites(b.service)).map((site) => site.origin).sort()).toEqual(['https://local.test', 'https://remote.test'])
+  })
+
   it('sorts merged click counts and keeps the resulting order after disabling on another device', async () => {
     const a = await device()
     await a.service.addBookmark('https://a.example.com')

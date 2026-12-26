@@ -39,7 +39,8 @@ export const api = {
   deleteSite: (id: number) => call('deleteSite', id),
   setIcon: (id: number, source: { dataUrl?: string; url?: string } = {}) => call('setIcon', id, source),
   removeIcon: (id: number) => call('removeIcon', id),
-  icon: (id: number) => call('icon', id),
+  discoverIcon: (id: number) => call('setIcon', id, { onlyIfMissing: true }),
+  icons: (ids: number[]) => call('icons', ids),
   renameLink: (id: number, title: string) => call('renameLink', id, title),
   deleteLink: (id: number) => call('deleteLink', id),
   recordClick: (target: ClickTarget) => call('recordClick', target),
@@ -59,5 +60,5 @@ export const api = {
   syncStatus: () => syncCall('status'),
   updateSyncConfig: (patch: Partial<SyncConfig>) => syncCall('configure', patch),
   testSync: (config: SyncConfig) => syncCall('test', config),
-  syncNow: () => syncCall('now', true),
+  syncNow: (force = true) => syncCall('now', force),
 }

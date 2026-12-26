@@ -1,5 +1,6 @@
 import type { AccessTokenStatus, UpdateStatus, UpdateTriggerResult } from '../../shared/types'
 import type { NewsArticle, NewsFeedResult } from '../../shared/news'
+import type { DataChange } from '../storage/changes'
 import type { Platform } from './types'
 
 const EXPIRED = '77bookmarks:session-expired'
@@ -28,12 +29,18 @@ async function request<T>(path: string, method = 'GET', body?: unknown): Promise
 
 let source: EventSource | undefined
 let listeners = 0
-const announce = () => window.dispatchEvent(new Event(CHANGED))
+const announce = (change: DataChange = { kind: 'all' }) => window.dispatchEvent(new CustomEvent(CHANGED, { detail: change }))
 /** One event stream per page, open only while something is listening */
 function watch() {
   if (source || typeof EventSource === 'undefined') return
   source = new EventSource('/api/events')
-  source.addEventListener('changed', announce)
+  source.addEventListener('changed', (event) => {
+    // Older servers send the number 1 for every write.
+    try {
+      const change = JSON.parse(event.data)
+      announce(change?.kind ? change : undefined)
+    } catch { announce() }
+  })
   // Changes made while the stream was down are caught up on once it is back
   let dropped = false
   source.addEventListener('error', () => { dropped = true })
@@ -56,13 +63,14 @@ export const selfhostPlatform: Platform = {
   },
   iconSrc: (siteId, version) => `/api/icon/${siteId}?v=${version}`,
   onDataChanged(listener) {
-    window.addEventListener(CHANGED, listener)
+    const handler = (event: Event) => listener((event as CustomEvent<DataChange>).detail)
+    window.addEventListener(CHANGED, handler)
     if (listeners++ === 0) {
       watch()
       document.addEventListener('visibilitychange', onVisible)
     }
     return () => {
-      window.removeEventListener(CHANGED, listener)
+      window.removeEventListener(CHANGED, handler)
       if (--listeners === 0) {
         source?.close()
         source = undefined

@@ -97,11 +97,33 @@ try {
   await expect(page.getByText('另一个标签页添加', { exact: true })).toBeVisible()
   console.log('✓ Offline UI, new-tab override, concurrent writes and updates across tabs')
 
+  // A change from another tab should update just that image, even when offline.
+  const iconData = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+  const iconId = board.desktop.groups[0].sites[0].id
+  const iconImage = second.locator('a[href="https://example.com"] img')
+  await second.evaluate(() => {
+    window.queries = []
+    const original = chrome.runtime.sendMessage.bind(chrome.runtime)
+    chrome.runtime.sendMessage = (message, ...args) => {
+      if (message.type === '77bookmarks:data') window.queries.push(message.method)
+      return original(message, ...args)
+    }
+  })
+  await rpc(page, 'setIcon', iconId, { dataUrl: iconData })
+  await expect(iconImage).toHaveAttribute('src', iconData)
+  await rpc(page, 'removeIcon', iconId)
+  await expect(iconImage).toHaveCount(0)
+  const queries = await second.evaluate(() => window.queries)
+  expect(queries).toContain('icons')
+  expect(queries.filter((method) => ['board', 'todos', 'settings'].includes(method))).toEqual([])
+  console.log('✓ Icon changes across tabs use batched reads without refreshing unrelated data')
+
   // Genuine toolbar popup reads and writes the same local database.
   const webPage = await context.newPage()
   await context.setOffline(false)
 
   const openChildUrl = async (path) => {
+    await page.bringToFront()
     await page.getByRole('button', { name: '添加书签', exact: true }).click()
     await page.getByLabel('网址', { exact: true }).click()
     await page.getByLabel('网址', { exact: true }).fill(`${titleOrigin}${path}`)
@@ -201,6 +223,7 @@ try {
   expect((await rpc(page, 'board')).desktop.groups.flatMap((g) => g.sites).find((s) => s.origin === 'https://saved.example.com').links[0].title).toBe('收藏页面标题')
   await popup.close()
   await webPage.close()
+  await page.bringToFront()
   await context.setOffline(true)
   console.log('✓ Toolbar popup saves active-page metadata into the local board')
 

@@ -1,5 +1,5 @@
 import { ChevronDown, GripVertical, Pencil, Trash2, X } from 'lucide-react'
-import { useState, type HTMLAttributes, type MouseEvent } from 'react'
+import { memo, useState, type HTMLAttributes, type MouseEvent } from 'react'
 import type { ClickTarget, Link, Site, View } from '../../shared/types'
 import { fullIntranetUrl, fullUrl, hostOf } from '../../shared/url'
 import { countClicks, recordClick } from '../clicks'
@@ -24,11 +24,11 @@ interface Props {
   onDeleteLink?: (linkId: number) => void
 }
 
-export function SiteCard(props: Props) {
+export const SiteCard = memo(function SiteCard(props: Props) {
   if (props.view === 'list') return <ListRow {...props} />
   if (props.view === 'small') return <SmallCard {...props} />
   return <LargeCard {...props} />
-}
+})
 
 const focusRing = 'outline-none focus-visible:ring-2 focus-visible:ring-accent/50'
 
@@ -58,7 +58,13 @@ function LargeCard({ site, editing, matchedLinks, handleProps, lifted, onEdit, o
   }
 
   return (
-    <div className={`group/card relative h-full select-none overflow-hidden [-webkit-touch-callout:none] ${lifted ? 'card-lifted scale-[1.02]' : 'card-surface'}`}>
+    <div
+      style={!editing && !lifted ? {
+        // Keep native find-in-page and the scroll range while skipping offscreen layout.
+        contentVisibility: 'auto',
+        containIntrinsicBlockSize: `auto ${(site.links.length ? 112 : 74) + (site.description ? 20 : 0)}px`,
+      } : undefined}
+      className={`group/card relative h-full select-none overflow-hidden [-webkit-touch-callout:none] ${lifted ? 'card-lifted scale-[1.02]' : 'card-surface'}`}>
       <a
         href={site.origin}
         target={openInNewTab ? '_blank' : '_self'}

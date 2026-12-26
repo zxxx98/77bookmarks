@@ -2,6 +2,7 @@ import { DEFAULT_SETTINGS } from '../shared/settings'
 import { findNewsSource, newsSectionsOf, newsSourcesAt } from '../shared/news'
 import { createNewsFeedReader, readNewsArticle, readNewsBatch } from '../src/news-feed'
 import { LocalService, READ_METHODS, SERVICE_METHODS, type ServiceMethod } from '../src/storage/service'
+import { changeFor, iconChange, type DataChange } from '../src/storage/changes'
 import { SYNC_METHODS, runSyncMethod } from '../src/sync/control'
 import { fetchTitleHtml } from '../src/title-fetch'
 import { Auth } from './auth'
@@ -66,16 +67,15 @@ export async function createApp({ store, password, fetchIcon = fetchSiteIcon, up
   const readNewsFeed = createNewsFeedReader()
   const updater = new UpdateService(update)
 
-  const listeners = new Set<() => void>()
-  const changed = () => { for (const listener of listeners) listener() }
+  const listeners = new Set<(change: DataChange) => void>()
+  const changed = (change: DataChange = { kind: 'all' }) => { for (const listener of listeners) listener(change) }
 
   // Cloud sync is driven from here, as the extension drives it from its background worker
   let soonTimer: ReturnType<typeof setTimeout> | undefined
   const syncNow = async () => {
     try {
-      if (!(await service.syncStatus()).config.enabled) return
-      const { changed: merged } = await runSyncMethod(service, 'now', [true])
-      if (merged) changed()
+      const { notify } = await runSyncMethod(service, 'now', [false])
+      if (notify) changed({ kind: notify })
     } catch {
       // The reason is kept in the sync state and shown in the settings page.
       changed()
@@ -100,12 +100,14 @@ export async function createApp({ store, password, fetchIcon = fetchSiteIcon, up
       const run = service[method] as (...values: unknown[]) => Promise<unknown>
       const value = await run.apply(service, input.args)
       if (!READ_METHODS.has(method)) {
-        changed()
-        if (method !== 'setIcon' || (input.args[1] as { url?: string } | undefined)?.url !== undefined) syncSoon()
+        const change = changeFor(method, input.args, value)
+        changed(change)
+        if (change.kind !== 'icon' || !change.automatic) syncSoon()
         // The extension has no page open here to ask for the icon afterwards
         const added = value as { result?: string; siteId?: number }
         if (viaToken && method === 'addBookmark' && added.result === 'site_created') {
-          void service.setIcon(added.siteId!).then(changed, () => undefined)
+          const id = added.siteId!
+          void service.setIcon(id, { onlyIfMissing: true }).then((icon) => changed(iconChange(id, icon, true)), () => undefined)
         }
       }
       return json({ value })
@@ -119,10 +121,10 @@ export async function createApp({ store, password, fetchIcon = fetchSiteIcon, up
     const method = String(input?.method ?? '')
     if (!SYNC_METHODS.includes(method as typeof SYNC_METHODS[number])) return fail(400, '无效的同步请求')
     try {
-      const { value, changed: merged } = await runSyncMethod(service, method, Array.isArray(input?.args) ? input.args : [])
-      if (merged) changed()
+      const { value, notify } = await runSyncMethod(service, method, Array.isArray(input?.args) ? input.args : [])
+      if (notify) changed({ kind: notify })
       if (method === 'configure' && (await service.syncStatus()).dirty) syncSoon()
-      return json({ value, changed: merged })
+      return json({ value, changed: notify === 'all' })
     } catch (error) {
       changed()
       return fail(400, messageOf(error, '同步失败，请重试'))
@@ -153,7 +155,7 @@ export async function createApp({ store, password, fetchIcon = fetchSiteIcon, up
     const stream = new ReadableStream<Uint8Array>({
       start(controller) {
         const send = (text: string) => { try { controller.enqueue(encoder.encode(text)) } catch { stop() } }
-        const listener = () => send('event: changed\ndata: 1\n\n')
+        const listener = (change: DataChange) => send(`event: changed\ndata: ${JSON.stringify(change)}\n\n`)
         const heartbeat = setInterval(() => send(': keep-alive\n\n'), HEARTBEAT_MS)
         heartbeat.unref()
         stop = () => { clearInterval(heartbeat); listeners.delete(listener) }
